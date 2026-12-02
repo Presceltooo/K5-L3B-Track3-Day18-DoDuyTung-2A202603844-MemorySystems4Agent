@@ -1,0 +1,11 @@
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-8.4.2, pluggy-1.7.0 -- /home/dtc/ws/VinAI/Track3/Day18/K5-L3B-Track3-Day18-DoDuyTung-2A202603844-MemorySystems4Agent/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/dtc/ws/VinAI/Track3/Day18/K5-L3B-Track3-Day18-DoDuyTung-2A202603844-MemorySystems4Agent
+configfile: lab/config/pytest.ini
+collecting ... collected 6 items / 4 deselected / 2 selected
+
+lab/tests/student/test_agents.py::test_bonus_confidence_threshold_filters_low_confidence_facts PASSED [ 50%]
+lab/tests/student/test_agents.py::test_bonus_memory_decay_expires_stale_facts PASSED [100%]
+
+======================= 2 passed, 4 deselected in 0.03s ========================

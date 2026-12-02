@@ -1,11 +1,37 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from config import LabConfig, load_config
-from memory_store import estimate_tokens
-from model_provider import build_chat_model
+from memory_store import PROFILE_FIELDS, estimate_tokens, extract_profile_updates
+from vi_text import normalize_text
+
+
+_RECALL_CUES = re.compile(r"\?|\b(?:gì|đâu|thế nào|là ai|nhắc lại|tóm tắt)\b")
+_FIELD_CUES = {
+    "name": r"\b(?:tên|là ai)\b",
+    "location": r"\b(?:nơi (?:ở|sống|mình (?:đang )?sống)|chỗ ở|ở đâu|cư trú|sống (?:ở|tại|đâu)|(?:còn|đang) (?:ở|sống))\b",
+    "profession": r"\b(?:nghề(?: nghiệp)?|công việc|làm gì)\b",
+    "response_style": r"\b(?:style|(?:cách|kiểu|phong cách) trả lời|thích (?:được )?trả lời)\b",
+    "interests": r"\b(?:mối quan tâm|quan tâm(?: đến| tới)? gì|sở thích|thích gì)\b",
+    "favorite_drink": r"\b(?:đồ uống|thức uống|uống gì)\b",
+    "favorite_food": r"\b(?:món ăn|món gì|ăn gì)\b",
+    "pet": r"\b(?:thú cưng|vật nuôi|nuôi (?:con |thú )?gì)\b",
+}
+
+
+def requested_profile_fields(message: str) -> list[str]:
+    question = normalize_text(message).casefold()
+    if not _RECALL_CUES.search(question):
+        return []
+    return [field for field, pattern in _FIELD_CUES.items() if re.search(pattern, question)]
+
+
+def format_recall(fields: list[str], facts: dict[str, str]) -> str:
+    answers = [f"{PROFILE_FIELDS[field]} là {facts[field]}" for field in fields if field in facts]
+    return ". ".join(answers) + "." if answers else "Mình chưa có thông tin về mục bạn hỏi."
 
 
 @dataclass
@@ -16,45 +42,25 @@ class SessionState:
 
 
 class BaselineAgent:
-    """TODO CP2: implement Agent A.
-
-    Requirements:
-    - Within-session memory only
-    - No persistent `User.md`
-    - Should forget long-term facts across new threads
-    """
+    """Recall facts from the current thread's in-memory conversation."""
 
     def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
         self.config = config or load_config()
         self.force_offline = force_offline
         self.sessions: dict[str, SessionState] = {}
 
-        # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
-        # if not force_offline and self.config.live_mode:
-        #     self.langchain_agent = self._maybe_build_langchain_agent()
         self.langchain_agent = None
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: return the agent response and token accounting.
-
-        Pseudocode:
-        - If a live agent exists, call the live path.
-        - Otherwise use a deterministic offline path.
-
-        Return contract (dùng chung cho benchmark và chấm tự động):
-        - trả về `dict` có ít nhất key `"response"` (str): câu trả lời của agent
-        - có thể thêm key khác, ví dụ `"prompt_tokens"`, `"mode"`
-        """
-
-        raise NotImplementedError
+        return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
-        # TODO CP2: return cumulative agent token count for one thread.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return session.token_usage if session is not None else 0
 
     def prompt_token_usage(self, thread_id: str) -> int:
-        # TODO CP2: estimate how much prompt context this baseline kept processing.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return session.prompt_tokens_processed if session is not None else 0
 
     def compaction_count(self, thread_id: str) -> int:
         # Baseline has no compact memory.
@@ -65,16 +71,23 @@ class BaselineAgent:
         return 0
 
     def _reply_offline(self, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: implement a simple offline behavior.
+        session = self.sessions.setdefault(thread_id, SessionState())
+        session.messages.append({"role": "user", "content": message})
+        prompt_tokens = sum(estimate_tokens(item["content"]) for item in session.messages)
 
-        Suggested behavior:
-        - Store the new user message in the session
-        - Generate a short deterministic reply
-        - Update token counts
-        - Never remember facts across different thread ids
-        """
+        fields = requested_profile_fields(message)
+        response = "Mình đã đọc tin nhắn của bạn."
+        if fields:
+            facts: dict[str, str] = {}
+            for item in session.messages:
+                if item["role"] == "user":
+                    facts.update(extract_profile_updates(item["content"]))
+            response = format_recall(fields, facts)
 
-        raise NotImplementedError
+        session.messages.append({"role": "assistant", "content": response})
+        session.token_usage += estimate_tokens(message) + estimate_tokens(response)
+        session.prompt_tokens_processed += prompt_tokens
+        return {"response": response, "prompt_tokens": prompt_tokens, "mode": "offline"}
 
     def _maybe_build_langchain_agent(self):
         """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
